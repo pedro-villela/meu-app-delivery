@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import relationship
 from .database import Base
@@ -67,6 +67,8 @@ class Order(Base):
     payment_status = Column(String, default="held", nullable=False)  # "held" = valor retido
     idempotency_key = Column(String, unique=True, index=True, nullable=True)
     logistics_type = Column(String, default="MARKETPLACE", nullable=False)  # "MARKETPLACE" | "FULL"
+    sla_expires_at = Column(DateTime, nullable=True)       # prazo limite para o restaurante aceitar
+    prep_time_minutes = Column(Integer, nullable=True)     # preenchido quando o restaurante aceita
 
     customer = relationship("User", back_populates="orders")
     restaurant = relationship("Restaurant", back_populates="orders")
@@ -84,3 +86,12 @@ class OrderItem(Base):
 
     order = relationship("Order", back_populates="items")
     product = relationship("Product")
+
+class OrderEvent(Base):
+    __tablename__ = "order_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False, index=True)
+    event_type = Column(String, nullable=False)  # ex: "sla_expired"
+    description = Column(String, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)

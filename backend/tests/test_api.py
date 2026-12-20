@@ -1,6 +1,9 @@
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+import pytest
 
 from app.database import Base, get_db
 from app.main import app
@@ -14,6 +17,20 @@ engine = create_engine(
 )
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+@pytest.fixture
+def db():
+    session = TestingSessionLocal()  # use o mesmo nome da sua SessionLocal de teste
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
 
 def override_get_db():
     db = TestingSessionLocal()
@@ -21,6 +38,8 @@ def override_get_db():
         yield db
     finally:
         db.close()
+
+app.dependency_overrides[get_db] = override_get_db
 
 
 # Faz a API usar o banco de teste em vez do delivery.db real
@@ -274,3 +293,125 @@ def test_dispatch_pedido_marketplace_atualiza_status():
     dados = resp_dispatch.json()
     assert dados["status"] == "out_for_delivery"
     assert dados["logistics_type"] == "MARKETPLACE"
+
+def test_us03_aceitar_pedido_dentro_do_sla(db):
+    """Restaurante aceita o pedido antes de expirar o SLA de 5 minutos."""
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    res_create = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us03-accept-01"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua B, 20",
+            "delivery_lat": -21.178,
+            "delivery_lng": -47.811,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    assert res_create.status_code == 201
+    order_id = res_create.json()["id"]
+
+    res_accept = client.post(
+        f"/orders/{order_id}/accept",
+        json={"prep_time_minutes": 40},
+    )
+    assert res_accept.status_code == 200
+    data = res_accept.json()
+    assert data["status"] == "preparing"
+    assert data["prep_time_minutes"] == 40
+
+
+def test_us03_recusar_pedido_estorna_pagamento(db):
+    """Restaurante recusa o pedido e o valor retido é estornado."""
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    res_create = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us03-reject-01"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua B, 20",
+            "delivery_lat": -21.178,
+            "delivery_lng": -47.811,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    order_id = res_create.json()["id"]
+
+    res_reject = client.post(f"/orders/{order_id}/reject")
+    assert res_reject.status_code == 200
+    data = res_reject.json()
+    assert data["status"] == "rejected_by_restaurant"
+    assert data["payment_status"] == "refunded"
+
+
+def test_us03_expiracao_sla_ao_listar_pedidos_e_log_evento(db):
+    """Se o SLA de 5 minutos expirou, listar pedidos cancela, estorna e registra o evento."""
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    res_create = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us03-expire-list-01"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua B, 20",
+            "delivery_lat": -21.178,
+            "delivery_lng": -47.811,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    order_id = res_create.json()["id"]
+
+    # Simula que o prazo de SLA já venceu há 1 minuto
+    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order.sla_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+
+    res_list = client.get(f"/restaurants/{restaurante_id}/orders")
+    assert res_list.status_code == 200
+    orders = res_list.json()
+    pedido = next(o for o in orders if o["id"] == order_id)
+    assert pedido["status"] == "Cancelado por Expiração"
+    assert pedido["payment_status"] == "refunded"
+
+    # Verifica se o evento foi gravado na tabela order_events
+    eventos = db.query(models.OrderEvent).filter(models.OrderEvent.order_id == order_id).all()
+    assert len(eventos) == 1
+    assert eventos[0].event_type == "sla_expired"
+
+
+def test_us03_impedir_aceite_apos_expiracao_sla(db):
+    """Tentar aceitar um pedido com SLA vencido retorna erro 400, cancela e estorna."""
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    res_create = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us03-expire-accept-01"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua B, 20",
+            "delivery_lat": -21.178,
+            "delivery_lng": -47.811,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    order_id = res_create.json()["id"]
+
+    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order.sla_expires_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+    db.commit()
+
+    res_accept = client.post(
+        f"/orders/{order_id}/accept",
+        json={"prep_time_minutes": 30},
+    )
+    assert res_accept.status_code == 400
+
+    db.refresh(order)
+    assert order.status == "Cancelado por Expiração"
+    assert order.payment_status == "refunded"

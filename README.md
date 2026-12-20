@@ -76,7 +76,7 @@ meu-app-delivery/
 - [ ] **US-03 | SLA de Aceite com Cancelamento Automático** `[Should have]`
   * **História:** Como gerente de restaurante, eu quero receber um alerta com contagem regressiva para novos pedidos, para que eu possa aceitá-los antes que expirem.
   * **Critérios de Aceite:**
-    * **Dado que** um novo pedido entrou, **quando** o painel receber o evento, **então** deve iniciar um cronômetro regressivo de 8 minutos.
+    * **Dado que** um novo pedido entrou, **quando** o painel receber o evento, **então** deve iniciar um cronômetro regressivo de 5 minutos.
     * **Dado que** o tempo zerou sem aceite, **então** o servidor altera o status para `"Cancelado por Expiração"`, dispara o estorno e registra o evento.
   * **Notas Técnicas (RNF):** Utilizar tarefa assíncrona em background no Python para monitorar a expiração do timestamp `created_at` independentemente do cliente web.
 

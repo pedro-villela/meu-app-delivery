@@ -1,4 +1,5 @@
 from decimal import Decimal
+from datetime import datetime
 from pydantic import BaseModel
 
 
@@ -105,6 +106,21 @@ class OrderResponse(BaseModel):
     delivery_address: str
     logistics_type: str = "MARKETPLACE"
     items: list[OrderItemResponse]
+    sla_expires_at: datetime | None = None
+    prep_time_minutes: int | None = None
+
+class OrderAccept(BaseModel):
+    prep_time_minutes: int = 30 #tempo padrao de preparo
+
+    class Config:
+        from_attributes = True
+
+class OrderEventResponse(BaseModel):
+    id: int
+    order_id: int
+    event_type: str
+    description: str
+    created_at: datetime
 
     class Config:
         from_attributes = True
