@@ -69,6 +69,9 @@ class Order(Base):
     logistics_type = Column(String, default="MARKETPLACE", nullable=False)  # "MARKETPLACE" | "FULL"
     sla_expires_at = Column(DateTime, nullable=True)       # prazo limite para o restaurante aceitar
     prep_time_minutes = Column(Integer, nullable=True)     # preenchido quando o restaurante aceita
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    dispatch_at = Column(DateTime(timezone=True), nullable=True)
+    dispatch_triggered = Column(Boolean, default=False)
 
     customer = relationship("User", back_populates="orders")
     restaurant = relationship("Restaurant", back_populates="orders")

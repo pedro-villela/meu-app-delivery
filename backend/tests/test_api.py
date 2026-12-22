@@ -415,3 +415,145 @@ def test_us03_impedir_aceite_apos_expiracao_sla(db):
     db.refresh(order)
     assert order.status == "Cancelado por Expiração"
     assert order.payment_status == "refunded"
+
+# ==========================================
+# TESTES DA US-04: Sincronia de Preparo e Busca de Entregador
+# ==========================================
+
+def test_us04_aceite_full_30min_agenda_despacho_para_20min(db):
+    restaurante = models.Restaurant(
+        name="Pizzaria US04",
+        owner_id=1,
+        address="Rua Teste, 123",
+        latitude=-23.5505,
+        longitude=-46.6333,
+        delivery_radius_km=5.0,
+        is_open=True,
+    )
+    db.add(restaurante)
+    db.commit()
+    db.refresh(restaurante)
+
+    pedido = models.Order(
+        customer_id=1,
+        restaurant_id=restaurante.id,
+        status="awaiting_acceptance",
+        items_total=50.00,
+        delivery_fee=5.00,
+        grand_total=55.00,
+        delivery_address="Av. Cliente, 456",
+        delivery_lat=-23.5510,
+        delivery_lng=-46.6340,
+        logistics_type="FULL",
+        sla_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    db.add(pedido)
+    db.commit()
+    db.refresh(pedido)
+
+    response = client.post(
+        f"/orders/{pedido.id}/accept",
+        json={"prep_time_minutes": 30},
+    )
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["status"] == "preparing"
+    assert data["dispatch_triggered"] is False
+    assert data["accepted_at"] is not None
+    assert data["dispatch_at"] is not None
+
+    accepted_at = datetime.fromisoformat(data["accepted_at"].replace("Z", "+00:00"))
+    dispatch_at = datetime.fromisoformat(data["dispatch_at"].replace("Z", "+00:00"))
+    diff_minutes = (dispatch_at - accepted_at).total_seconds() / 60
+
+    # 30 min de preparo - 10 min de deslocamento = 20 min de espera
+    assert abs(diff_minutes - 20) < 0.1
+
+
+def test_us04_aceite_full_preparo_menor_que_deslocamento_dispara_imediato(db):
+    restaurante = models.Restaurant(
+        name="Lanchonete Rapida US04",
+        owner_id=1,
+        address="Rua Teste, 123",
+        latitude=-23.5505,
+        longitude=-46.6333,
+        delivery_radius_km=5.0,
+        is_open=True,
+    )
+    db.add(restaurante)
+    db.commit()
+    db.refresh(restaurante)
+
+    pedido = models.Order(
+        customer_id=1,
+        restaurant_id=restaurante.id,
+        status="awaiting_acceptance",
+        items_total=30.00,
+        delivery_fee=5.00,
+        grand_total=35.00,
+        delivery_address="Av. Cliente, 456",
+        delivery_lat=-23.5510,
+        delivery_lng=-46.6340,
+        logistics_type="FULL",
+        sla_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    db.add(pedido)
+    db.commit()
+    db.refresh(pedido)
+
+    response = client.post(
+        f"/orders/{pedido.id}/accept",
+        json={"prep_time_minutes": 5},
+    )
+    assert response.status_code == 200
+    data = response.json()
+
+    accepted_at = datetime.fromisoformat(data["accepted_at"].replace("Z", "+00:00"))
+    dispatch_at = datetime.fromisoformat(data["dispatch_at"].replace("Z", "+00:00"))
+    diff_minutes = (dispatch_at - accepted_at).total_seconds() / 60
+
+    # max(0, 5 - 10) = 0 min (sem tempo negativo)
+    assert abs(diff_minutes - 0) < 0.1
+
+
+def test_us04_aceite_marketplace_nao_agenda_despacho(db):
+    restaurante = models.Restaurant(
+        name="Restaurante Proprio US04",
+        owner_id=1,
+        address="Rua Teste, 123",
+        latitude=-23.5505,
+        longitude=-46.6333,
+        delivery_radius_km=5.0,
+        is_open=True,
+    )
+    db.add(restaurante)
+    db.commit()
+    db.refresh(restaurante)
+
+    pedido = models.Order(
+        customer_id=1,
+        restaurant_id=restaurante.id,
+        status="awaiting_acceptance",
+        items_total=40.00,
+        delivery_fee=7.00,
+        grand_total=47.00,
+        delivery_address="Av. Cliente, 456",
+        delivery_lat=-23.5510,
+        delivery_lng=-46.6340,
+        logistics_type="MARKETPLACE",
+        sla_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    db.add(pedido)
+    db.commit()
+    db.refresh(pedido)
+
+    response = client.post(
+        f"/orders/{pedido.id}/accept",
+        json={"prep_time_minutes": 30},
+    )
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["status"] == "preparing"
+    assert data["dispatch_at"] is None

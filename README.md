@@ -73,14 +73,14 @@ meu-app-delivery/
     * **Dado que** ocorra duplo clique ou reenvio da requisição de checkout, **então** o sistema deve processar apenas uma transação.
   * **Notas Técnicas (RNF):** Exigir cabeçalho/chave de **idempotência** única por tentativa de checkout no endpoint FastAPI.
 
-- [ ] **US-03 | SLA de Aceite com Cancelamento Automático** `[Should have]`
+- [X] **US-03 | SLA de Aceite com Cancelamento Automático** `[Should have]`
   * **História:** Como gerente de restaurante, eu quero receber um alerta com contagem regressiva para novos pedidos, para que eu possa aceitá-los antes que expirem.
   * **Critérios de Aceite:**
     * **Dado que** um novo pedido entrou, **quando** o painel receber o evento, **então** deve iniciar um cronômetro regressivo de 5 minutos.
     * **Dado que** o tempo zerou sem aceite, **então** o servidor altera o status para `"Cancelado por Expiração"`, dispara o estorno e registra o evento.
   * **Notas Técnicas (RNF):** Utilizar tarefa assíncrona em background no Python para monitorar a expiração do timestamp `created_at` independentemente do cliente web.
 
-- [ ] **US-04 | Sincronia de Preparo e Busca de Entregador** `[Could have]`
+- [X] **US-04 | Sincronia de Preparo e Busca de Entregador** `[Could have]`
   * **História:** Como operador logístico, eu quero que a busca por entregador inicie apenas perto do fim do preparo, para evitar tempo ocioso do entregador na loja.
   * **Critérios de Aceite:**
     * **Dado que** o restaurante informou 30 min de preparo e o deslocamento médio até a loja é de 10 min, **quando** passarem 20 min do aceite, **então** o sistema aciona o despacho automaticamente.

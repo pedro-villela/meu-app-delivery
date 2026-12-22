@@ -12,6 +12,8 @@ from . import models, schemas
 from .database import Base, engine, get_db, SessionLocal
 from .geo import calculate_distance_km
 
+AVG_TRAVEL_TIME_MINUTES = 10
+
 logger = logging.getLogger(__name__)
 
 async def monitor_sla_expiration():
@@ -46,11 +48,48 @@ async def monitor_sla_expiration():
             db.close()
         await asyncio.sleep(5)
 
+async def monitor_dispatch_sync():
+    """Dispara a busca de entregador perto do fim do preparo (US-04)."""
+    while True:
+        db = SessionLocal()
+        try:
+            now = datetime.now(timezone.utc)
+            orders = (
+                db.query(models.Order)
+                .filter(
+                    models.Order.status == "preparing",
+                    models.Order.logistics_type == "FULL",
+                    models.Order.dispatch_triggered == False,
+                    models.Order.dispatch_at.isnot(None),
+                )
+                .all()
+            )
+            for order in orders:
+                dispatch_time = order.dispatch_at.replace(tzinfo=timezone.utc)
+                if now >= dispatch_time:
+                    order.dispatch_triggered = True
+                    order.status = "searching_driver"
+                    evento = models.OrderEvent(
+                        order_id=order.id,
+                        event_type="dispatch_triggered",
+                        description=(
+                            f"Despacho automático acionado para o pedido #{order.id} "
+                            f"({AVG_TRAVEL_TIME_MINUTES} min antes do fim do preparo)."
+                        ),
+                    )
+                    db.add(evento)
+                    db.commit()
+        finally:
+            db.close()
+        await asyncio.sleep(0.5)  # RNF: latência inferior a 1 segundo
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    task = asyncio.create_task(monitor_sla_expiration())
+    sla_task = asyncio.create_task(monitor_sla_expiration())
+    dispatch_task = asyncio.create_task(monitor_dispatch_sync())
     yield
-    task.cancel()
+    sla_task.cancel()
+    dispatch_task.cancel()
 
 app = FastAPI(lifespan=lifespan)
 
@@ -358,6 +397,24 @@ def accept_order(
         event_type="sla_expired",
         description=f"Pedido #{order.id} cancelado automaticamente após expirar o SLA de 5 minutos. Estorno disparado.",
     )
+
+    # Tempo médio estimado de deslocamento do entregador até o restaurante (em minutos).
+    # (melhoria futura): substituir este valor fixo por um cálculo dinâmico, como:
+    # 1. Campo configurável por restaurante/região (ex: restaurant.avg_travel_time_minutes)
+    # 2. Posição em tempo real dos entregadores disponíveis via Redis (consultas espaciais)
+    # 3. ETA real com trânsito via API de roteamento (Google Maps, Mapbox ou OSRM)
+
+    # Dentro de accept_order, após validar o SLA:
+    now = datetime.now(timezone.utc)
+    order.status = "preparing"
+    order.prep_time_minutes = payload.prep_time_minutes
+    order.accepted_at = now
+
+    if order.logistics_type == "FULL":
+        wait_minutes = max(0, payload.prep_time_minutes - AVG_TRAVEL_TIME_MINUTES)
+        order.dispatch_at = now + timedelta(minutes=wait_minutes)
+        order.dispatch_triggered = False
+
     db.add(evento)
     db.commit()
     db.refresh(order)

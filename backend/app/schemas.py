@@ -108,6 +108,9 @@ class OrderResponse(BaseModel):
     items: list[OrderItemResponse]
     sla_expires_at: datetime | None = None
     prep_time_minutes: int | None = None
+    accepted_at: datetime | None = None
+    dispatch_at: datetime | None = None
+    dispatch_triggered: bool = False
 
 class OrderAccept(BaseModel):
     prep_time_minutes: int = 30 #tempo padrao de preparo
