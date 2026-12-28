@@ -106,11 +106,19 @@ class OrderResponse(BaseModel):
     delivery_address: str
     logistics_type: str = "MARKETPLACE"
     items: list[OrderItemResponse]
+    delivery_pin: str | None = None #em projetos maiores, é melhor criar schema separado
+    delivered_at: datetime | None = None #idem
     sla_expires_at: datetime | None = None
     prep_time_minutes: int | None = None
     accepted_at: datetime | None = None
     dispatch_at: datetime | None = None
+    platform_fee: Decimal | None = None
+    restaurant_payout: Decimal | None = None #comissao restaurante
+    driver_payout: Decimal | None = None #comissao do entregador
     dispatch_triggered: bool = False
+
+    class Config:
+        from_attributes = True
 
 class OrderAccept(BaseModel):
     prep_time_minutes: int = 30 #tempo padrao de preparo
@@ -127,3 +135,8 @@ class OrderEventResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+class OrderDeliverRequest(BaseModel):
+    pin: str
+    driver_lat: float
+    driver_lng: float

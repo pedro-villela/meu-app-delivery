@@ -72,6 +72,12 @@ class Order(Base):
     accepted_at = Column(DateTime(timezone=True), nullable=True)
     dispatch_at = Column(DateTime(timezone=True), nullable=True)
     dispatch_triggered = Column(Boolean, default=False)
+    delivery_pin = Column(String(4), nullable=True)         # PIN de 4 dígitos gerado no despacho
+    pin_attempts = Column(Integer, default=0, nullable=False) # contador contra força bruta
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+    platform_fee = Column(Numeric(10, 2), nullable=True)     # Comissão retida pela plataforma
+    restaurant_payout = Column(Numeric(10, 2), nullable=True) # Repasse líquido do restaurante
+    driver_payout = Column(Numeric(10, 2), nullable=True)     # Repasse líquido do entregador
 
     customer = relationship("User", back_populates="orders")
     restaurant = relationship("Restaurant", back_populates="orders")

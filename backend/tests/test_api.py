@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -557,3 +558,250 @@ def test_us04_aceite_marketplace_nao_agenda_despacho(db):
 
     assert data["status"] == "preparing"
     assert data["dispatch_at"] is None
+
+# ============================================================
+# TESTES US-05 | Confirmação de Entrega via Código PIN
+# ============================================================
+
+
+def test_us05_dispatch_gera_pin_4_digitos(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us05-pin-gen-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua A, 10",
+            "delivery_lat": -21.1775,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    assert resp_order.status_code == 201
+    order_id = resp_order.json()["id"]
+
+    # Despacha o pedido
+    resp_dispatch = client.post(f"/orders/{order_id}/dispatch")
+    assert resp_dispatch.status_code == 200
+    data = resp_dispatch.json()
+
+    assert data["status"] == "out_for_delivery"
+    assert data["delivery_pin"] is not None
+    assert len(data["delivery_pin"]) == 4
+    assert data["delivery_pin"].isdigit()
+
+
+def test_us05_confirmar_entrega_sucesso(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us05-success-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua A, 10",
+            "delivery_lat": -21.1775,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    order_id = resp_order.json()["id"]
+    pin = client.post(f"/orders/{order_id}/dispatch").json()["delivery_pin"]
+
+    # Entregador no mesmo ponto de entrega (distância ~0m) com PIN correto
+    resp_deliver = client.post(
+        f"/orders/{order_id}/deliver",
+        json={
+            "pin": pin,
+            "driver_lat": -21.1775,
+            "driver_lng": -47.8103,
+        },
+    )
+    assert resp_deliver.status_code == 200
+    data = resp_deliver.json()
+    assert data["status"] == "Concluído"
+    assert data["payment_status"] == "released"
+    assert data["delivered_at"] is not None
+
+
+def test_us05_bloqueia_entrega_fora_do_raio_100m(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us05-gps-fail-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua A, 10",
+            "delivery_lat": -21.1775,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    order_id = resp_order.json()["id"]
+    pin = client.post(f"/orders/{order_id}/dispatch").json()["delivery_pin"]
+
+    # Coordenada distante (~500m a mais)
+    resp_deliver = client.post(
+        f"/orders/{order_id}/deliver",
+        json={
+            "pin": pin,
+            "driver_lat": -21.1825,
+            "driver_lng": -47.8103,
+        },
+    )
+    assert resp_deliver.status_code == 400
+    assert "raio permitido" in resp_deliver.json()["detail"]
+
+
+def test_us05_rejeita_pin_invalido(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us05-bad-pin-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua A, 10",
+            "delivery_lat": -21.1775,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    order_id = resp_order.json()["id"]
+    pin = client.post(f"/orders/{order_id}/dispatch").json()["delivery_pin"]
+    wrong_pin = "0000" if pin != "0000" else "9999"
+
+    resp_deliver = client.post(
+        f"/orders/{order_id}/deliver",
+        json={
+            "pin": wrong_pin,
+            "driver_lat": -21.1775,
+            "driver_lng": -47.8103,
+        },
+    )
+    assert resp_deliver.status_code == 400
+    assert "inválido" in resp_deliver.json()["detail"]
+
+
+def test_us05_rate_limit_apos_5_tentativas(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us05-ratelimit-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua A, 10",
+            "delivery_lat": -21.1775,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    order_id = resp_order.json()["id"]
+    pin = client.post(f"/orders/{order_id}/dispatch").json()["delivery_pin"]
+    wrong_pin = "0000" if pin != "0000" else "9999"
+
+    # Faz 5 tentativas erradas
+    for _ in range(5):
+        resp_err = client.post(
+            f"/orders/{order_id}/deliver",
+            json={
+                "pin": wrong_pin,
+                "driver_lat": -21.1775,
+                "driver_lng": -47.8103,
+            },
+        )
+        assert resp_err.status_code == 400
+
+    # A 6ª tentativa deve ser bloqueada (429) mesmo com o PIN correto
+    resp_blocked = client.post(
+        f"/orders/{order_id}/deliver",
+        json={
+            "pin": pin,
+            "driver_lat": -21.1775,
+            "driver_lng": -47.8103,
+        },
+    )
+    assert resp_blocked.status_code == 429
+
+# ============================================================
+# TESTES US-08 | Fluxo Financeiro (Split de Pagamento)
+# ============================================================
+
+
+def test_split_marketplace_12_porcento(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    # Pizza: R$ 50,00 | Frete: R$ 5,00 | Total: R$ 55,00
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "split-mkt-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua A, 10",
+            "delivery_lat": -21.1775,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    assert resp_order.status_code == 201
+    order_id = resp_order.json()["id"]
+    pin = client.post(f"/orders/{order_id}/dispatch").json()["delivery_pin"]
+
+    resp_deliver = client.post(
+        f"/orders/{order_id}/deliver",
+        json={"pin": pin, "driver_lat": -21.1775, "driver_lng": -47.8103},
+    )
+    assert resp_deliver.status_code == 200
+    data = resp_deliver.json()
+
+    # 12% de 50,00 = 6,00 | Restaurante = 44,00 + 5,00 = 49,00 | Entregador = 0,00
+    assert Decimal(str(data["platform_fee"])) == Decimal("6.00")
+    assert Decimal(str(data["restaurant_payout"])) == Decimal("49.00")
+    assert Decimal(str(data["driver_payout"])) == Decimal("0.00")
+
+
+def test_split_full_27_porcento(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    # Altera o restaurante para logística FULL antes do pedido
+    rest = db.query(models.Restaurant).filter(models.Restaurant.id == restaurante_id).first()
+    rest.logistics_type = "FULL"
+    db.commit()
+
+    # Pizza: R$ 50,00 | Frete: R$ 5,00 | Total: R$ 55,00
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "split-full-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Rua A, 10",
+            "delivery_lat": -21.1775,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    assert resp_order.status_code == 201
+    order_id = resp_order.json()["id"]
+    pin = client.post(f"/orders/{order_id}/dispatch").json()["delivery_pin"]
+
+    resp_deliver = client.post(
+        f"/orders/{order_id}/deliver",
+        json={"pin": pin, "driver_lat": -21.1775, "driver_lng": -47.8103},
+    )
+    assert resp_deliver.status_code == 200
+    data = resp_deliver.json()
+
+    # 27% de 50,00 = 13,50 | Restaurante = 36,50 | Entregador = 5,00
+    assert Decimal(str(data["platform_fee"])) == Decimal("13.50")
+    assert Decimal(str(data["restaurant_payout"])) == Decimal("36.50")
+    assert Decimal(str(data["driver_payout"])) == Decimal("5.00")

@@ -1,9 +1,11 @@
+import random
+import math
 import asyncio
 import logging
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -321,6 +323,10 @@ def dispatch_order(order_id: int, db: Session = Depends(get_db)):
     #Atualiza o status garantindo que o pedido saiu para entrega
     order.status = "out_for_delivery"
 
+    #Valida pin do entregador
+    if not order.delivery_pin:
+        order.delivery_pin = f"{random.randint(0, 9999):04d}"
+
     # Se for MARKETPLACE, não entra na fila de entregadores da plataforma
     if order.logistics_type == "MARKETPLACE":
         dispatched_to_fleet = False
@@ -420,6 +426,20 @@ def accept_order(
     db.refresh(order)
     return order
 
+def calculate_distance_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Calcula a distância em metros entre duas coordenadas (fórmula de Haversine)."""
+    r = 6371000  # raio da Terra em metros
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    delta_phi = math.radians(lat2 - lat1)
+    delta_lambda = math.radians(lng2 - lng1)
+
+    a = (
+        math.sin(delta_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+    )
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    return r * c
+
 
 @app.post("/orders/{order_id}/reject", response_model=schemas.OrderResponse)
 def reject_order(order_id: int, db: Session = Depends(get_db)):
@@ -448,3 +468,98 @@ def list_order_events(order_id: int, db: Session = Depends(get_db)):
         .all()
     )
     """Consulta os eventos de um pedido pelo navegador ou nos testes"""
+
+MAX_PIN_ATTEMPTS = 5
+MAX_DELIVERY_DISTANCE_METERS = 100.0
+
+@app.post("/orders/{order_id}/deliver", response_model=schemas.OrderResponse)
+def confirm_delivery(
+    order_id: int,
+    payload: schemas.OrderDeliverRequest,
+    db: Session = Depends(get_db),
+):
+    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Pedido não encontrado.")
+
+    if order.status != "out_for_delivery":
+        raise HTTPException(
+            status_code=400,
+            detail="Apenas pedidos em rota de entrega podem ser confirmados.",
+        )
+
+    # 1. Rate limiting contra tentativas excessivas de PIN
+    if order.pin_attempts >= MAX_PIN_ATTEMPTS:
+        raise HTTPException(
+            status_code=429,
+            detail="Número máximo de tentativas excedido. Contate o suporte.",
+        )
+
+    # 2. Validação de proximidade de GPS (máx. 100 metros)
+    distance = calculate_distance_meters(
+        payload.driver_lat,
+        payload.driver_lng,
+        order.delivery_lat,
+        order.delivery_lng,
+    )
+    if distance > MAX_DELIVERY_DISTANCE_METERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Entregador fora do raio permitido ({int(distance)}m de distância; máx. 100m).",
+        )
+
+    # 3. Validação do código PIN
+    if payload.pin != order.delivery_pin:
+        order.pin_attempts += 1
+        db.commit()
+        remaining = MAX_PIN_ATTEMPTS - order.pin_attempts
+        raise HTTPException(
+            status_code=400,
+            detail=f"Código PIN inválido. Tentativas restantes: {remaining}.",
+        )
+
+    # 4. Sucesso: conclui o pedido, libera o repasse e registra evento
+    order.status = "Concluído"
+    order.payment_status = "released"
+    order.delivered_at = datetime.now(timezone.utc)
+
+    platform_fee, restaurant_payout, driver_payout = calculate_payment_split(
+        order.items_total, order.delivery_fee, order.logistics_type
+    )
+    order.platform_fee = platform_fee
+    order.restaurant_payout = restaurant_payout
+    order.driver_payout = driver_payout
+
+    evento = models.OrderEvent(
+        order_id=order.id,
+        event_type="order_delivered",
+        description=f"Pedido #{order.id} entregue com sucesso via código PIN. Repasse liberado.",
+    )
+    db.add(evento)
+    db.commit()
+    db.refresh(order)
+    return order
+
+PLATFORM_FEE_MARKETPLACE = Decimal("0.12")
+PLATFORM_FEE_FULL = Decimal("0.27")
+
+
+def calculate_payment_split(
+    items_total: Decimal, delivery_fee: Decimal, logistics_type: str
+) -> tuple[Decimal, Decimal, Decimal]:
+    """
+    Calcula (platform_fee, restaurant_payout, driver_payout) com arredondamento monetário exato.
+    """
+    quant = Decimal("0.01")
+    if logistics_type == "FULL":
+        platform_fee = (items_total * PLATFORM_FEE_FULL).quantize(quant, rounding=ROUND_HALF_UP)
+        restaurant_payout = (items_total - platform_fee).quantize(quant, rounding=ROUND_HALF_UP)
+        driver_payout = delivery_fee.quantize(quant, rounding=ROUND_HALF_UP)
+    else:  # MARKETPLACE
+        platform_fee = (items_total * PLATFORM_FEE_MARKETPLACE).quantize(quant, rounding=ROUND_HALF_UP)
+        restaurant_payout = (items_total - platform_fee + delivery_fee).quantize(
+            quant, rounding=ROUND_HALF_UP
+        )
+        driver_payout = Decimal("0.00")
+
+    return platform_fee, restaurant_payout, driver_payout
