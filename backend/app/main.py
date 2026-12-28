@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from . import models, schemas
 from .database import Base, engine, get_db, SessionLocal
-from .geo import calculate_distance_km
+from .geo import calculate_distance_km, calculate_full_delivery_fee
 
 AVG_TRAVEL_TIME_MINUTES = 10
 
@@ -286,7 +286,11 @@ def create_order(order: schemas.OrderCreate,
         )
 
     # 5. Calcula totais com a taxa fixa do restaurante (US-07 - Marketplace)
-    delivery_fee = restaurant.delivery_fee
+    if restaurant.logistics_type == "FULL":
+        delivery_fee = calculate_full_delivery_fee(dist)
+    else:
+        delivery_fee = Decimal(str(restaurant.delivery_fee)).quantize(Decimal("0.01"))
+
     grand_total = items_total + delivery_fee
 
     new_order = models.Order(

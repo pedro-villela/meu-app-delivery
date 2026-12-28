@@ -805,3 +805,37 @@ def test_split_full_27_porcento(db):
     assert Decimal(str(data["platform_fee"])) == Decimal("13.50")
     assert Decimal(str(data["restaurant_payout"])) == Decimal("36.50")
     assert Decimal(str(data["driver_payout"])) == Decimal("5.00")
+
+# ============================================================
+# TESTES US-06 | Entrega pela Plataforma (Logística Full)
+# ============================================================
+
+
+def test_us06_frete_full_calculado_por_distancia(db):
+    cliente_id, restaurante_id, produto_id = criar_cenario_base(db)
+
+    rest = db.query(models.Restaurant).filter(models.Restaurant.id == restaurante_id).first()
+    rest.logistics_type = "FULL"
+    rest.delivery_radius_km = 10.0
+    db.commit()
+
+    # Ponto a ~4 km do restaurante (-21.1775, -47.8103 -> -21.2135, -47.8103)
+    resp_order = client.post(
+        "/orders",
+        headers={"Idempotency-Key": "us06-full-dist-001"},
+        json={
+            "customer_id": cliente_id,
+            "restaurant_id": restaurante_id,
+            "delivery_address": "Av. Distante, 400",
+            "delivery_lat": -21.2135,
+            "delivery_lng": -47.8103,
+            "items": [{"product_id": produto_id, "quantity": 1}],
+        },
+    )
+    assert resp_order.status_code == 201
+    data = resp_order.json()
+
+    # ~4 km: base R$ 5,00 + (4 * R$ 2,00) = ~R$ 13,00
+    assert data["logistics_type"] == "FULL"
+    assert Decimal(str(data["delivery_fee"])) > Decimal("12.00")
+    assert Decimal(str(data["delivery_fee"])) < Decimal("14.00")

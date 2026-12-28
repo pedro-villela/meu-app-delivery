@@ -1,3 +1,4 @@
+from decimal import Decimal, ROUND_HALF_UP
 import math
 
 def calculate_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -16,3 +17,15 @@ def calculate_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) ->
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
     return round(R * c, 2)
+
+DRIVER_BASE_FEE = Decimal("5.00")
+DRIVER_RATE_PER_KM = Decimal("2.00")
+
+def calculate_full_delivery_fee(distance_km: float) -> Decimal:
+    """
+    Calcula a taxa de entrega para o modelo FULL com base na distância.
+    Estruturado aqui para facilitar futura troca do Haversine por OSRM/Google Maps.
+    """
+    quant = Decimal("0.01")
+    dist = Decimal(str(round(distance_km, 2)))
+    return (DRIVER_BASE_FEE + (dist * DRIVER_RATE_PER_KM)).quantize(quant, rounding=ROUND_HALF_UP)
